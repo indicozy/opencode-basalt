@@ -1,0 +1,40 @@
+{
+  "object": "list",
+  "data": [
+    {
+      "id": "qwen-vision",
+      "object": "model",
+      "owned_by": "basalt",
+      "source": "preset",
+      "status": { "value": "loaded" },
+      "asleep": false,
+      "meta": { "n_ctx": 32768 },
+      "context_length": 32768,
+      "architecture": { "input_modalities": ["text", "image"], "output_modalities": ["text"] },
+      "reasoning": { "supported_efforts": ["max", "high", "medium", "low", "none"], "default_effort": "medium" }
+    },
+    {
+      "id": "llama-small",
+      "object": "model",
+      "owned_by": "basalt",
+      "source": "preset",
+      "status": { "value": "unloaded" },
+      "asleep": true,
+      "meta": { "n_ctx": 8192 },
+      "context_length": 8192,
+      "architecture": { "input_modalities": ["text"], "output_modalities": ["text"] },
+      "reasoning": { "supported_efforts": [], "default_effort": null }
+    },
+    {
+      "id": "tiny-unknown",
+      "object": "model",
+      "owned_by": "basalt",
+      "source": "preset",
+      "status": { "value": "unloaded" },
+      "asleep": false,
+      "meta": { "n_ctx": 0 },
+      "architecture": { "input_modalities": ["text"], "output_modalities": ["text"] },
+      "reasoning": { "supported_efforts": [], "default_effort": null }
+    }
+  ]
+}
