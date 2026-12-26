@@ -63,3 +63,26 @@ export function model(row: BasaltRow, extra: { health: BasaltHealth; toolCalls?:
   if (efforts.length > 0) mapped.variants = efforts;
   return mapped;
 }
+
+// Basalt reports tool support per model in /props only. Asked once per loaded model: an unloaded one has no answer yet,
+// and /props can wait for a load in progress.
+async function learnTools(client: Pick<Client, "getJson">, rows: BasaltRow[], tools: Map<string, boolean>) {
+  const unknown = rows.filter((row) => row.status?.value === "loaded" && !tools.has(row.id));
+  await Promise.all(
+    unknown.map(async (row) => {
+      try {
+        const props = await client.getJson(`/props?model=${encodeURIComponent(row.id)}`);
+        const caps = isObject(props) ? props.chat_template_caps : undefined;
+        tools.set(row.id, !isObject(caps) || caps.supports_tool_calls !== false);
+      } catch {
+        // Tools stay on until the server answers.
+      }
+    }),
+  );
+}
+
+export async function inventory(client: Client, tools: Map<string, boolean>): Promise<LocalModel[]> {
+  const { health, rows } = await discover(client);
+  await learnTools(client, rows, tools);
+  return rows.map((row) => model(row, { health, toolCalls: tools.get(row.id) }));
+}

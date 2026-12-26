@@ -24,8 +24,7 @@ export interface Target {
   providerID: string;
   baseURL: string;
   root: string;
-  apiKey?: string;
-  managed: "default" | "adopted";
+  apiKey: string | undefined;
 }
 
 export interface Client {
