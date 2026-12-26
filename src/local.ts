@@ -147,7 +147,8 @@ export function createLocalProvider(input: {
             }
           }),
         );
-        if (signal.aborted) return;
+        // A queued run first drops addresses that changed meanwhile, then publishes what was found here.
+        if (signal.aborted || queued) return;
         const next = JSON.stringify(
           [...slots]
             .filter(([, slot]) => slot.models.length > 0)
@@ -183,7 +184,7 @@ export function createLocalProvider(input: {
           if (!running) void run(mode);
           else {
             if (queued !== "poll") queued = mode;
-            abort.abort();
+            if (mode === "poll") abort.abort();
           }
         }
       };

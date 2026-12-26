@@ -54,6 +54,7 @@ async function start(options: {
   config?: UserConfig;
   inventory?: (client: Client, tools: Map<string, boolean>) => ReturnType<typeof inventory>;
   listFails?: boolean;
+  interval?: number;
 }): Promise<{ ctx: FakeContext; stop: () => void }> {
   const ctx = createFakeContext({ workspaceID: options.workspaceID, config: options.config });
   if (options.listFails) ctx.failList(true);
@@ -63,7 +64,7 @@ async function start(options: {
     name: "Basalt",
     origin: options.origin ?? "http://127.0.0.1:1",
     inventory: options.inventory ?? inventory,
-    interval: INTERVAL,
+    interval: options.interval ?? INTERVAL,
   });
   const stop = (await plugin.setup(ctx.context)) as unknown as () => void;
   stops.push(stop);
@@ -233,6 +234,14 @@ describe("provider record and addresses", () => {
     await ctx.setConfig({ provider: { basalt: { settings: { baseURL: `${fresh.url}/v1` } } } }, { applyAfterMs: 100 });
     await waitFor(() => ctx.modelIDs("basalt").join() === "new-model", "new models");
     expect(ctx.history.some((snapshot) => snapshot.basalt?.includes("old-model"))).toBe(false);
+  });
+
+  it("still publishes the first refresh when another provider changes meanwhile", async () => {
+    const fake = await server({ rows: [row("alpha")], delayMs: 150 });
+    const { ctx } = await start({ origin: fake.url, interval: 60_000 });
+    await waitFor(() => fake.requests.length > 0, "first refresh started");
+    await ctx.context.provider.reload();
+    await waitFor(() => ctx.modelIDs("basalt").join() === "alpha", "models without waiting for the next poll", 1500);
   });
 
   it("never runs two refreshes at once", async () => {
