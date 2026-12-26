@@ -1,0 +1,26 @@
+{
+  "version": 2,
+  "models": [
+    {
+      "model": "/path/to/Qwen4-35B-A3B-NVFP4.basalt",
+      "alias": "Qwen4 35B A3B (1 GPU)",
+      "gpu": "0"
+    },
+    {
+      "model": "/path/to/Qwen4-35B-A3B-NVFP4.basalt",
+      "alias": "Qwen4 35B A3B (split)",
+      "gpu": "0,1",
+      "gpu-mode": "split"
+    },
+    {
+      "model": "/path/to/Qwen4-35B-A3B-NVFP4.basalt",
+      "alias": "Qwen4 35B A3B (peer)",
+      "gpu": "0,1",
+      "gpu-mode": "peer"
+    }
+  ],
+  "server": {
+    "host": "127.0.0.1",
+    "port": 8080
+  }
+}

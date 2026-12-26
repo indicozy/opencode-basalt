@@ -48,7 +48,35 @@ Give each extra server a provider ID that starts with `basalt-`, and set its `ba
 }
 ```
 
-The plugin fills in the models of each one. OpenCode shows the provider name below the prompt. It also groups the model list by provider, but only when you are signed in to at least one provider. The older `provider` block with `options.baseURL` works too.
+Every `baseURL` must end in `/v1`. The plugin fills in the models of each one. OpenCode shows the provider name below the prompt. It also groups the model list by provider, but only when you are signed in to at least one provider. The older `provider` block with `options.baseURL` works too.
+
+## Switch the GPU mode from OpenCode
+
+Basalt sets the GPU mode for each model entry in its config file. If you have two or more GPUs, list the same model once for each mode, and give every entry its own `alias`:
+
+```json
+{
+  "model": "/path/to/model.basalt",
+  "alias": "Qwen4 35B A3B (split)",
+  "gpu": "0,1",
+  "gpu-mode": "split"
+}
+```
+
+[examples/gpu-modes.json](examples/gpu-modes.json) is a complete config with one GPU, split and peer. Start Basalt with it, then pick an entry in OpenCode. Basalt reloads the model in that mode when you send the next message.
+
+![The same Qwen4 model listed once per GPU mode in OpenCode](assets/gpu-modes.png)
+
+| Mode | What the cards do |
+| --- | --- |
+| One GPU (no `gpu-mode`) | One card runs the model. |
+| `split` | Each card holds some of the layers. |
+| `peer` | The main card runs every layer, and the other cards help it. |
+| `tensor` | Two cards share every layer. |
+
+Not every model runs in every mode. Basalt's [GPU page](https://github.com/jesdga95/basalt/blob/main/docs/configuration/gpus.md) lists what each model supports.
+
+A switch takes as long as a model load. With Qwen4 35B A3B on two RTX 5060 Ti cards, it took 22 to 30 seconds. Other chats on the same server wait during that time.
 
 ## What is filled in
 
@@ -61,6 +89,8 @@ The plugin fills in the models of each one. OpenCode shows the provider name bel
 | Tool calls | On, unless Basalt says that the loaded model has no tool support |
 | Thinking levels | One variant per level that Basalt supports, such as `none`, `low`, `high` or `max` |
 
+If two servers have a model of the same name, the plugin adds the provider ID to both names, for example `Qwen4 35B A3B (basalt-big)`. It leaves out a model that Basalt failed to load, unless the model was already in the list.
+
 Names and limits that you write in `opencode.jsonc` take priority over these.
 
 The plugin checks each server every 30 seconds. When a server stops, its last model list stays. After you edit the config, the changes apply without a restart.
@@ -71,7 +101,8 @@ The plugin checks each server every 30 seconds. When a server stops, its last mo
 - When you send a message to a model that is not loaded, Basalt loads it first. The first reply then takes longer.
 - If Basalt is off when OpenCode starts, its models appear within 30 seconds after Basalt starts.
 - Do not add `discovery` to a Basalt provider in newer OpenCode versions. It can overwrite what this plugin fills in.
-- Tested with OpenCode 2.2.6 and Basalt 0.10.0 on Linux, on one GPU and on two GPUs in split and peer mode.
+- A key that you save with `/connect` is not used. Put the key in `opencode.jsonc`.
+- Tested on Linux with OpenCode 2.2.6 and 2.6.7, and with Basalt 0.10.0 and 0.11.0. The tests used one GPU and two GPUs in split, peer and tensor mode.
 
 ## If no models appear
 
