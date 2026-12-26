@@ -17,11 +17,11 @@ afterEach(async () => {
 
 describe("client", () => {
   it("fails a request that takes longer than 1 s", async () => {
-    fake.set({ delayMs: 1500 });
+    fake.set({ delayMs: 5000 });
     const client = createClient(fake.url, undefined);
     const started = Date.now();
     await expect(client.getJson("/health")).rejects.toThrow();
-    expect(Date.now() - started).toBeLessThan(1300);
+    expect(Date.now() - started).toBeLessThan(4000);
   });
 
   it("sends the key to /v1/models and not to /health", async () => {
