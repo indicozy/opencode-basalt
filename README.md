@@ -10,7 +10,7 @@ An [OpenCode](https://opencode.ai) plugin for [Basalt](https://github.com/jesdga
 opencode plugin add github:indicozy/opencode-basalt
 ```
 
-Start Basalt on its default address, `http://127.0.0.1:8080`. Its models appear under "Basalt" in the model list. The plugin has no options.
+Start Basalt on its default address, `http://127.0.0.1:8080`. Its models appear in the model list. The plugin has no options.
 
 It needs OpenCode 2.2.6 or newer. OpenCode 1.x does not load it.
 
@@ -48,7 +48,7 @@ Give each extra server a provider ID that starts with `basalt-`, and set its `ba
 }
 ```
 
-The plugin fills in the models of each one. The older `provider` block with `options.baseURL` works too.
+The plugin fills in the models of each one. OpenCode shows the provider name below the prompt. It also groups the model list by provider, but only when you are signed in to at least one provider. The older `provider` block with `options.baseURL` works too.
 
 ## What is filled in
 
@@ -71,7 +71,7 @@ The plugin checks each server every 30 seconds. When a server stops, its last mo
 - When you send a message to a model that is not loaded, Basalt loads it first. The first reply then takes longer.
 - If Basalt is off when OpenCode starts, its models appear within 30 seconds after Basalt starts.
 - Do not add `discovery` to a Basalt provider in newer OpenCode versions. It can overwrite what this plugin fills in.
-- Tested with OpenCode 2.2.6 and Basalt 0.10.0 on Linux.
+- Tested with OpenCode 2.2.6 and Basalt 0.10.0 on Linux, on one GPU and on two GPUs in split and peer mode.
 
 ## If no models appear
 
