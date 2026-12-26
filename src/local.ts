@@ -183,7 +183,7 @@ export function createLocalProvider(input: {
           if (!running) void run(mode);
           else {
             if (queued !== "poll") queued = mode;
-            if (mode === "poll") abort.abort();
+            abort.abort();
           }
         }
       };
