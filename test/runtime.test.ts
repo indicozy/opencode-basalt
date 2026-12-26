@@ -430,6 +430,22 @@ describe("tool answers and failed rows", () => {
 });
 
 describe("hung OpenCode calls", () => {
+  it("keeps the configured server when provider.get hangs", async () => {
+    const fallback = await server({ rows: [row("fallback")] });
+    const fake = await server({ rows: [row("alpha")] });
+    const { ctx } = await start({
+      origin: fallback.url,
+      timeout: 50,
+      config: { provider: { basalt: { settings: { baseURL: `${fake.url}/v1` } } } },
+    });
+    await waitFor(() => ctx.modelIDs("basalt").length === 1, "model");
+    ctx.hangNext("get");
+    const before = modelRequests(fake);
+    await waitFor(() => modelRequests(fake) >= before + 3, "later refreshes");
+    expect(ctx.modelIDs("basalt")).toEqual(["alpha"]);
+    expect(fallback.requests).toEqual([]);
+  });
+
   it("gives up on a hung provider.get and publishes on the next refresh", async () => {
     const fake = await server({ rows: [row("alpha")] });
     const { ctx } = await start({ origin: fake.url, timeout: 50 });

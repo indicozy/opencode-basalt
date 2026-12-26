@@ -2,14 +2,14 @@
 
 ## 0.1.1
 
-- Remote servers get 5 seconds per request; localhost and 127.0.0.0/8 keep 1 second.
-- A model whose tool support was learned is asked again after it is unloaded and loaded.
-- A failed model is listed only if it was listed before, so a refused model stays hidden.
-- A hung OpenCode call gives up after 10 seconds, so the plugin keeps refreshing.
-- Context sizes below 1024 or not whole numbers are ignored.
-- At most 200 models per server; ids with control characters or over 200 characters are skipped, and duplicate ids and effort names are dropped.
-- A base URL without /v1 is not used.
-- A model id listed by two servers shows its provider id in the name, for example "Qwen (basalt-b)".
+- If two servers have a model of the same name, both names now show the provider ID, for example `Qwen (basalt-b)`. Model IDs do not change.
+- The plugin hides a model that Basalt failed to load, unless the model was already in the list.
+- A remote server now has 5 seconds to answer. A server on the same computer still has 1 second.
+- After a model is unloaded and loaded again, the plugin asks again whether it can call tools.
+- If OpenCode does not answer the plugin within 10 seconds, the plugin tries again at the next check.
+- A `baseURL` must end in `/v1`. The plugin ignores one that does not.
+- The plugin ignores context lengths that are not whole numbers or are below 1,024, and reads at most 200 models from a server.
+- The README explains how to switch the GPU mode from OpenCode.
 
 ## 0.1.0
 

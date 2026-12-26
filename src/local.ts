@@ -12,11 +12,13 @@ export function requestTimeout(root: string): number {
   return loopback ? 1000 : 5000;
 }
 
+class CallTimeout extends Error {}
+
 // Gives up on an OpenCode call that never settles, so one hung call cannot stop every later refresh.
 function bounded<T>(call: Promise<T>, ms: number): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const limit = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error("OpenCode call timed out")), ms);
+    timer = setTimeout(() => reject(new CallTimeout()), ms);
     timer.unref();
   });
   return Promise.race([call, limit]).finally(() => clearTimeout(timer));
@@ -141,7 +143,11 @@ export function createLocalProvider(input: {
         const [own, listed] = await Promise.all([
           bounded(ctx.provider.get({ providerID: input.providerID }), limit).then(
             (result) => result.data.settings,
-            () => undefined,
+            (error) => {
+              // No answer is not "no config": skip this refresh, so a configured address is not replaced by the default.
+              if (error instanceof CallTimeout) throw error;
+              return undefined;
+            },
           ),
           bounded(ctx.provider.list(), limit).then(
             (result) => result.data,
