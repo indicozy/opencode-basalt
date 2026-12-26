@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { discover, model, NAME, ORIGIN, PROVIDER_ID } from "../src/basalt.ts";
+import { discover, inventory, model, NAME, ORIGIN, PROVIDER_ID } from "../src/basalt.ts";
+import { createClient } from "../src/local.ts";
 import type { BasaltRow } from "../src/types.ts";
 import { startFakeBasalt, type FakeBasalt } from "./fake-basalt.ts";
 
@@ -46,6 +47,13 @@ describe("model context", () => {
   it("uses 32768 when no source is known", () => {
     expect(map({ id: "a", meta: { n_ctx: 0 } }).context).toBe(32768);
   });
+
+  it("ignores values that are not safe integers of at least 1024", () => {
+    expect(map({ id: "a", context_length: 4096.5, meta: { n_ctx: 8192 } }).context).toBe(8192);
+    expect(map({ id: "a", context_length: 512, meta: { n_ctx: 2048 } }).context).toBe(2048);
+    expect(map({ id: "a", context_length: 1e300 }).context).toBe(32768);
+    expect(map({ id: "a", context_length: 1024 }).context).toBe(1024);
+  });
 });
 
 describe("model output", () => {
@@ -90,6 +98,11 @@ describe("model variants", () => {
     ]);
   });
 
+  it("lists each effort name once", () => {
+    const m = map({ id: "a", reasoning: { supported_efforts: ["low", "low", "high"] } });
+    expect(m.variants?.map((variant) => variant.id)).toEqual(["low", "high"]);
+  });
+
   it("has no variants for empty efforts", () => {
     expect(map({ id: "a", reasoning: { supported_efforts: [] } }).variants).toBeUndefined();
   });
@@ -131,6 +144,21 @@ describe("discover", () => {
     expect(found.rows.map((r) => r.id)).toEqual(["ok"]);
   });
 
+  it("keeps at most 200 rows", async () => {
+    fake.set({ rows: Array.from({ length: 250 }, (_, i) => ({ id: `m${String(i).padStart(3, "0")}` })) as any });
+    const found = await discover(clientFor(fake.url));
+    expect(found.rows.length).toBe(200);
+    expect(found.rows[199].id).toBe("m199");
+  });
+
+  it("drops ids with control characters or over 200 characters, and duplicate ids", async () => {
+    fake.set({
+      rows: [{ id: "a\u0007b" }, { id: "x".repeat(201) }, { id: "y".repeat(200) }, { id: "dup" }, { id: "dup" }] as any,
+    });
+    const found = await discover(clientFor(fake.url));
+    expect(found.rows.map((r) => r.id)).toEqual(["dup", "y".repeat(200)]);
+  });
+
   it("throws while the server is starting", async () => {
     fake.set({ mode: "starting" });
     await expect(discover(clientFor(fake.url))).rejects.toThrow();
@@ -150,5 +178,33 @@ describe("discover", () => {
     fake.set({ apiKey: "secret" });
     const found = await discover(clientFor(fake.url, "secret"));
     expect(found.rows.length).toBeGreaterThan(0);
+  });
+});
+
+describe("failed rows", () => {
+  let fake: FakeBasalt;
+
+  beforeEach(async () => {
+    fake = await startFakeBasalt();
+    fake.set({
+      rows: [
+        { id: "ok", status: { value: "loaded" } },
+        { id: "bad", status: { value: "failed" } },
+      ] as any,
+    });
+  });
+
+  afterEach(async () => {
+    await fake.close();
+  });
+
+  it("leaves out a failed model that no slot lists", async () => {
+    const models = await inventory(createClient(fake.url, undefined), new Map());
+    expect(models.map((m) => m.id)).toEqual(["ok"]);
+  });
+
+  it("keeps a failed model that this slot already lists", async () => {
+    const models = await inventory(createClient(fake.url, undefined), new Map(), new Set(["bad"]));
+    expect(models.map((m) => m.id)).toEqual(["bad", "ok"]);
   });
 });

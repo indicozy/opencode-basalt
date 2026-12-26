@@ -1,15 +1,32 @@
 import type { Plugin } from "@opencode/plugin";
 import type { Client, LocalModel, Target } from "./types.ts";
 
-const TIMEOUT_MS = 1000;
 const INTERVAL_MS = 30_000;
+const CALL_MS = 10_000;
 const PACKAGE = "@opencode/ai/providers/openai-compatible";
+
+// A remote server gets more time: a VPN, a tunnel or a busy model can take over a second.
+export function requestTimeout(root: string): number {
+  const host = new URL(root).hostname;
+  const loopback = host === "localhost" || host === "[::1]" || /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host);
+  return loopback ? 1000 : 5000;
+}
+
+// Gives up on an OpenCode call that never settles, so one hung call cannot stop every later refresh.
+function bounded<T>(call: Promise<T>, ms: number): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const limit = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error("OpenCode call timed out")), ms);
+    timer.unref();
+  });
+  return Promise.race([call, limit]).finally(() => clearTimeout(timer));
+}
 
 // The key goes to every path except /health, which needs none.
 export function createClient(root: string, apiKey: string | undefined, signal?: AbortSignal): Client {
   const get = async (path: string): Promise<Response> => {
     const headers: Record<string, string> = apiKey && path !== "/health" ? { authorization: `Bearer ${apiKey}` } : {};
-    const timeout = AbortSignal.timeout(TIMEOUT_MS);
+    const timeout = AbortSignal.timeout(requestTimeout(root));
     const res = await fetch(`${root}${path}`, {
       headers,
       redirect: "manual",
@@ -39,14 +56,28 @@ export function configured(
   if (!URL.canParse(baseURL)) return undefined;
   const url = new URL(baseURL);
   if (url.protocol !== "http:" && url.protocol !== "https:") return undefined;
-  const prefix = url.pathname.replace(/\/+$/, "").replace(/\/v1$/, "");
-  return { baseURL, root: `${url.origin}${prefix}`, apiKey };
+  // Without /v1 OpenCode posts to paths Basalt does not serve, so such a URL is not used.
+  if (!url.pathname.endsWith("/v1")) return undefined;
+  return { baseURL, root: `${url.origin}${url.pathname.slice(0, -"/v1".length)}`, apiKey };
 }
 
 interface Slot {
   key: string;
   models: LocalModel[];
   tools: Map<string, boolean>;
+}
+
+// Slots with models, sorted by provider id. A model id in two or more of them is named "<model> (<provider>)".
+function listed(slots: Map<string, Slot>): [string, LocalModel[]][] {
+  const live = [...slots].filter(([, slot]) => slot.models.length > 0);
+  const owners = new Map<string, number>();
+  for (const [, slot] of live) for (const model of slot.models) owners.set(model.id, (owners.get(model.id) ?? 0) + 1);
+  return live
+    .map(([id, slot]): [string, LocalModel[]] => [
+      id,
+      slot.models.map((model) => ((owners.get(model.id) ?? 0) > 1 ? { ...model, name: `${model.id} (${id})` } : model)),
+    ])
+    .sort(([a], [b]) => (a < b ? -1 : 1));
 }
 
 /**
@@ -58,14 +89,16 @@ export function createLocalProvider(input: {
   providerID: string;
   name: string;
   origin: string;
-  inventory: (client: Client, tools: Map<string, boolean>) => Promise<LocalModel[]>;
+  inventory: (client: Client, tools: Map<string, boolean>, listed?: ReadonlySet<string>) => Promise<LocalModel[]>;
   interval?: number;
+  timeout?: number;
 }): Plugin.Plugin {
   return {
     id: input.id,
     async setup(ctx: Plugin.Context) {
       // 127.0.0.1 means nothing in a remote workspace; a configured baseURL still works there.
       const origin = ctx.location.workspaceID === undefined ? input.origin : undefined;
+      const limit = input.timeout ?? CALL_MS;
       const slots = new Map<string, Slot>();
       let published = "[]";
       let stopped = false;
@@ -75,8 +108,7 @@ export function createLocalProvider(input: {
 
       // Replayed by OpenCode on every reload, before the user's config is laid over the result.
       await ctx.provider.transform((providers) => {
-        for (const [id, slot] of slots) {
-          if (slot.models.length === 0) continue;
+        for (const [id, models] of listed(slots)) {
           const own = id === input.providerID;
           if (own) for (const model of providers.get(id)?.models.values() ?? []) providers.models.remove(id, model.id);
           providers.update(id, (provider) => {
@@ -88,7 +120,7 @@ export function createLocalProvider(input: {
             provider.settings = { ...(origin && { baseURL: `${origin}/v1` }), provider: id, apiKey: "" };
             provider.integrationID = undefined;
           });
-          for (const spec of slot.models) {
+          for (const spec of models) {
             providers.models.update(id, spec.id, (model) => {
               model.modelID = spec.id as typeof model.modelID;
               model.name = spec.name || spec.id;
@@ -107,11 +139,11 @@ export function createLocalProvider(input: {
 
       const findTargets = async () => {
         const [own, listed] = await Promise.all([
-          ctx.provider.get({ providerID: input.providerID }).then(
+          bounded(ctx.provider.get({ providerID: input.providerID }), limit).then(
             (result) => result.data.settings,
             () => undefined,
           ),
-          ctx.provider.list().then(
+          bounded(ctx.provider.list(), limit).then(
             (result) => result.data,
             () => undefined,
           ),
@@ -140,7 +172,8 @@ export function createLocalProvider(input: {
             if (slot?.key === key && mode === "check") return;
             if (slot?.key !== key) slots.set(target.providerID, (slot = { key, models: [], tools: new Map() }));
             try {
-              const models = await input.inventory(createClient(target.root, target.apiKey, signal), slot.tools);
+              const known = new Set(slot.models.map((model) => model.id));
+              const models = await input.inventory(createClient(target.root, target.apiKey, signal), slot.tools, known);
               if (!signal.aborted) slot.models = models;
             } catch {
               // Keep the last good list through an outage.
@@ -149,14 +182,9 @@ export function createLocalProvider(input: {
         );
         // A queued run first drops addresses that changed meanwhile, then publishes what was found here.
         if (signal.aborted || queued) return;
-        const next = JSON.stringify(
-          [...slots]
-            .filter(([, slot]) => slot.models.length > 0)
-            .map(([id, slot]) => [id, slot.models] as const)
-            .sort(([a], [b]) => (a < b ? -1 : 1)),
-        );
+        const next = JSON.stringify(listed(slots));
         if (next === published) return;
-        await ctx.provider.reload();
+        await bounded(ctx.provider.reload(), limit);
         published = next;
       };
 

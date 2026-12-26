@@ -51,6 +51,7 @@ export interface FakeContext {
   modelIDs(providerID: string): string[];
   setConfig(config: UserConfig, options?: { applyAfterMs?: number }): Promise<void>;
   failList(on?: boolean): void;
+  hangNext(call: "get" | "list" | "reload"): void;
 }
 
 interface Subscriber {
@@ -85,6 +86,7 @@ export function createFakeContext(options: { workspaceID?: string; config?: User
   let getCount = 0;
   let listCount = 0;
   let listFails = false;
+  const hangs = new Set<string>();
   let view = compose();
   const history: Record<string, string[]>[] = [];
 
@@ -140,17 +142,20 @@ export function createFakeContext(options: { workspaceID?: string; config?: User
         transforms.push(fn);
       },
       async get({ providerID }: { providerID: string }) {
+        if (hangs.delete("get")) return new Promise<never>(() => {});
         getCount++;
         const provider = view.get(providerID);
         if (!provider) throw new Error(`unknown provider ${providerID}`);
         return { data: provider };
       },
       async list() {
+        if (hangs.delete("list")) return new Promise<never>(() => {});
         listCount++;
         if (listFails) throw new Error("list failed");
         return { data: [...view.values()] };
       },
       async reload() {
+        if (hangs.delete("reload")) return new Promise<never>(() => {});
         reloadCount++;
         view = compose();
         history.push(modelsByProvider());
@@ -220,6 +225,9 @@ export function createFakeContext(options: { workspaceID?: string; config?: User
     },
     failList(on = true) {
       listFails = on;
+    },
+    hangNext(call) {
+      hangs.add(call);
     },
   };
 }

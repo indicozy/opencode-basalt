@@ -55,6 +55,7 @@ async function start(options: {
   inventory?: (client: Client, tools: Map<string, boolean>) => ReturnType<typeof inventory>;
   listFails?: boolean;
   interval?: number;
+  timeout?: number;
 }): Promise<{ ctx: FakeContext; stop: () => void }> {
   const ctx = createFakeContext({ workspaceID: options.workspaceID, config: options.config });
   if (options.listFails) ctx.failList(true);
@@ -65,6 +66,7 @@ async function start(options: {
     origin: options.origin ?? "http://127.0.0.1:1",
     inventory: options.inventory ?? inventory,
     interval: options.interval ?? INTERVAL,
+    timeout: options.timeout,
   });
   const stop = (await plugin.setup(ctx.context)) as unknown as () => void;
   stops.push(stop);
@@ -386,5 +388,93 @@ describe("tool support", () => {
     await waitFor(() => modelRequests(fake) >= 3, "three refreshes");
     const probes = fake.requests.filter((r) => r.path === "/props?model=alpha");
     expect(probes.length).toBe(1);
+  });
+});
+
+describe("tool answers and failed rows", () => {
+  it("asks /props again for a model after it was unloaded and loaded", async () => {
+    const fake = await server({
+      rows: [row("alpha")],
+      props: { alpha: { chat_template_caps: { supports_tool_calls: false } } },
+    });
+    const { ctx } = await start({ origin: fake.url });
+    await waitFor(() => ctx.model("basalt", "alpha")?.capabilities.tools === false, "tools off");
+    const before = modelRequests(fake);
+    fake.set({ rows: [row("alpha", { status: { value: "unloaded" } })] });
+    await waitFor(() => modelRequests(fake) >= before + 2, "refreshes while unloaded");
+    fake.set({
+      rows: [row("alpha")],
+      props: { alpha: { chat_template_caps: { supports_tool_calls: true } } },
+    });
+    const probes = () => fake.requests.filter((r) => r.path === "/props?model=alpha").length;
+    await waitFor(() => probes() === 2, "second /props after the load");
+    await waitFor(() => ctx.model("basalt", "alpha")?.capabilities.tools === true, "tools on after reload");
+  });
+
+  it("leaves out a failed model that no slot has listed", async () => {
+    const fake = await server({ rows: [row("alpha"), row("bad", { status: { value: "failed" } })] });
+    const { ctx } = await start({ origin: fake.url });
+    await waitFor(() => ctx.modelIDs("basalt").length === 1, "alpha");
+    expect(ctx.modelIDs("basalt")).toEqual(["alpha"]);
+  });
+
+  it("keeps a model that failed after this slot listed it", async () => {
+    const fake = await server({ rows: [row("alpha"), row("bad", { status: { value: "loading" } })] });
+    const { ctx } = await start({ origin: fake.url });
+    await waitFor(() => ctx.modelIDs("basalt").length === 2, "both");
+    fake.set({ rows: [row("alpha"), row("bad", { status: { value: "failed" } })] });
+    const before = modelRequests(fake);
+    await waitFor(() => modelRequests(fake) >= before + 2, "refreshes");
+    expect(ctx.modelIDs("basalt")).toEqual(["alpha", "bad"]);
+  });
+});
+
+describe("hung OpenCode calls", () => {
+  it("gives up on a hung provider.get and publishes on the next refresh", async () => {
+    const fake = await server({ rows: [row("alpha")] });
+    const { ctx } = await start({ origin: fake.url, timeout: 50 });
+    ctx.hangNext("get");
+    await waitFor(() => ctx.modelIDs("basalt").length === 1, "model");
+  });
+
+  it("gives up on a hung provider.list and publishes", async () => {
+    const fake = await server({ rows: [row("alpha")] });
+    const { ctx } = await start({ origin: fake.url, timeout: 50 });
+    ctx.hangNext("list");
+    await waitFor(() => ctx.modelIDs("basalt").length === 1, "model");
+  });
+
+  it("gives up on a hung provider.reload and publishes on the next tick", async () => {
+    const fake = await server({ rows: [row("alpha")] });
+    const { ctx } = await start({ origin: fake.url, timeout: 50 });
+    ctx.hangNext("reload");
+    await waitFor(() => ctx.modelIDs("basalt").length === 1, "model after the hung reload");
+    expect(ctx.reloads()).toBe(1);
+  });
+});
+
+describe("model names", () => {
+  it("names a model that two servers list with its provider, and drops the name when the copy goes", async () => {
+    const base = await server({ rows: [row("alpha"), row("beta")] });
+    const other = await server({ rows: [row("beta")] });
+    const { ctx } = await start({
+      origin: base.url,
+      config: { provider: { "basalt-b": { settings: { baseURL: `${other.url}/v1` } } } },
+    });
+    await waitFor(() => ctx.modelIDs("basalt-b").length === 1, "other server");
+    expect(ctx.model("basalt", "alpha")?.name).toBe("alpha");
+    expect(ctx.model("basalt", "beta")?.name).toBe("beta (basalt)");
+
+    const before = ctx.reloads();
+    other.set({ rows: [row("alpha")] });
+    await waitFor(() => ctx.model("basalt", "alpha")?.name === "alpha (basalt)", "collision named");
+    expect(ctx.model("basalt", "alpha")?.modelID).toBe("alpha");
+    expect(ctx.model("basalt-b", "alpha")?.name).toBe("alpha (basalt-b)");
+    expect(ctx.model("basalt", "beta")?.name).toBe("beta");
+    expect(ctx.reloads()).toBe(before + 1);
+
+    other.set({ rows: [row("gamma")] });
+    await waitFor(() => ctx.model("basalt", "alpha")?.name === "alpha", "name dropped");
+    expect(ctx.reloads()).toBe(before + 2);
   });
 });

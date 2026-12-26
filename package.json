@@ -1,6 +1,6 @@
 {
   "name": "opencode-basalt",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Basalt local models in OpenCode, found automatically",
   "license": "MIT",
   "packageManager": "pnpm@12.18.0",

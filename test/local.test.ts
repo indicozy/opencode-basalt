@@ -1,7 +1,7 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { configured, createClient } from "../src/local.ts";
+import { configured, createClient, requestTimeout } from "../src/local.ts";
 import { ORIGIN } from "../src/basalt.ts";
 import { startFakeBasalt, type FakeBasalt } from "./fake-basalt.ts";
 
@@ -55,6 +55,22 @@ describe("client", () => {
   });
 });
 
+describe("request timeout", () => {
+  it.each(["http://localhost:8080", "http://127.0.0.1:8080", "http://127.9.8.7:8080", "http://[::1]:8080"])(
+    "gives %s 1 s",
+    (root) => {
+      expect(requestTimeout(root)).toBe(1000);
+    },
+  );
+
+  it.each(["http://192.168.1.20:8080", "https://basalt.example.net", "http://127.0.0.1.example.net:8080"])(
+    "gives %s 5 s",
+    (root) => {
+      expect(requestTimeout(root)).toBe(5000);
+    },
+  );
+});
+
 describe("configured", () => {
   it("uses the default origin with no settings", () => {
     expect(configured(undefined, ORIGIN)).toEqual({
@@ -64,12 +80,13 @@ describe("configured", () => {
     });
   });
 
-  it("gives the same root with and without /v1", () => {
-    const bare = configured({ baseURL: "http://127.0.0.1:8081" }, ORIGIN);
+  it("gives the root without /v1 and drops a URL that has no /v1", () => {
     const suffixed = configured({ baseURL: "http://127.0.0.1:8081/v1/" }, ORIGIN);
-    expect(bare?.root).toBe("http://127.0.0.1:8081");
     expect(suffixed?.root).toBe("http://127.0.0.1:8081");
     expect(suffixed?.baseURL).toBe("http://127.0.0.1:8081/v1");
+    expect(configured({ baseURL: "http://127.0.0.1:8081" }, ORIGIN)).toBeUndefined();
+    expect(configured({ baseURL: "http://127.0.0.1:8081/" }, ORIGIN)).toBeUndefined();
+    expect(configured({ baseURL: "http://127.0.0.1:8081/api" }, ORIGIN)).toBeUndefined();
   });
 
   it("reads the key and treats an empty key as none", () => {
