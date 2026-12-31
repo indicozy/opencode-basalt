@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { discover, inventory, model, NAME, ORIGIN, PROVIDER_ID } from "../src/basalt.ts";
 import { createClient } from "../src/local.ts";
@@ -206,5 +207,22 @@ describe("failed rows", () => {
   it("keeps a failed model that this slot already lists", async () => {
     const models = await inventory(createClient(fake.url, undefined), new Map(), new Set(["bad"]));
     expect(models.map((m) => m.id)).toEqual(["bad", "ok"]);
+  });
+});
+
+describe("Agnes 3.1 Flash", () => {
+  // The answer of a Basalt 0.12.0 server that runs Agnes on two GPUs.
+  const { data } = JSON.parse(readFileSync(new URL("./fixtures/models-agnes.json", import.meta.url), "utf8")) as { data: BasaltRow[] };
+
+  it("lists it with its context, tools and thinking levels", () => {
+    expect(map(data[0], { toolCalls: true })).toEqual({
+      id: "Agnes 3.1 Flash",
+      name: "Agnes 3.1 Flash",
+      tools: true,
+      vision: false,
+      context: 524288,
+      output: 32000,
+      variants: ["none", "low", "high", "xhigh"].map((effort) => ({ id: effort, settings: { reasoningEffort: effort } })),
+    });
   });
 });

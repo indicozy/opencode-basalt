@@ -102,7 +102,9 @@ The plugin checks each server every 30 seconds. When a server stops, its last mo
 - If Basalt is off when OpenCode starts, its models appear within 30 seconds after Basalt starts.
 - Do not add `discovery` to a Basalt provider in newer OpenCode versions. It can overwrite what this plugin fills in.
 - A key that you save with `/connect` is not used. Put the key in `opencode.jsonc`.
-- Tested on Linux with OpenCode 2.2.6 and 2.6.7, and with Basalt 0.10.0 and 0.11.0. The tests used one GPU and two GPUs in split, peer and tensor mode.
+- `opencode run --standalone` asks for its model before the plugin has the list from Basalt, so it can stop with `Model unavailable`. Write the model in `opencode.jsonc`, or connect to an OpenCode server that already runs.
+- Tested on Linux with OpenCode 2.2.6 and 2.6.7, and with Basalt 0.10.0, 0.11.0 and 0.12.0. The tests used one GPU and two GPUs in split, peer and tensor mode.
+- Tested with Agnes 3.1 Flash in split mode: tool calls and the thinking levels `none`, `low`, `high` and `xhigh` work. Basalt 0.12.0 needs the [Agnes patch](https://huggingface.co/pierpaolo/Agnes-3.1-Flash-Basalt) to run this model.
 
 ## If no models appear
 

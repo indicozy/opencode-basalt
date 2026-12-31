@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.2
+
+- Tested with Agnes 3.1 Flash and Basalt 0.12.0. The plugin itself did not change.
+- The README explains why `opencode run --standalone` can say `Model unavailable`.
+
 ## 0.1.1
 
 - If two servers have a model of the same name, both names now show the provider ID, for example `Qwen (basalt-b)`. Model IDs do not change.
