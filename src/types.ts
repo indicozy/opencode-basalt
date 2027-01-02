@@ -1,14 +1,4 @@
-// Server JSON is untrusted: every field is unknown until basalt.ts checks it.
-export interface BasaltRow {
-  id: string;
-  status?: { value?: unknown };
-  meta?: { n_ctx?: unknown };
-  context_length?: unknown;
-  architecture?: { input_modalities?: unknown };
-  reasoning?: { supported_efforts?: unknown; default_effort?: unknown };
-}
-
-export type BasaltHealth = Record<string, unknown>;
+export type { BasaltClient, BasaltHealth, BasaltModel } from "basalt-typescript-sdk";
 
 export interface LocalModel {
   id: string;
@@ -27,9 +17,8 @@ export interface Target {
   apiKey: string | undefined;
 }
 
-export interface Client {
-  root: string;
-  apiKey: string | undefined;
-  get(path: string): Promise<Response>;
-  getJson(path: string): Promise<unknown>;
+export interface InventoryOptions {
+  hasApiKey?: boolean;
+  previous?: readonly LocalModel[];
+  signal?: AbortSignal;
 }

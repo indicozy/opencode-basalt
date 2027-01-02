@@ -1,8 +1,9 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
+import { BasaltError } from "basalt-typescript-sdk";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { configured, createClient, requestTimeout } from "../src/local.ts";
 import { ORIGIN } from "../src/basalt.ts";
+import { configured, createClient, requestTimeout } from "../src/local.ts";
 import { startFakeBasalt, type FakeBasalt } from "./fake-basalt.ts";
 
 let fake: FakeBasalt;
@@ -20,15 +21,15 @@ describe("client", () => {
     fake.set({ delayMs: 5000 });
     const client = createClient(fake.url, undefined);
     const started = Date.now();
-    await expect(client.getJson("/health")).rejects.toThrow();
+    await expect(client.health()).rejects.toThrow(BasaltError);
     expect(Date.now() - started).toBeLessThan(4000);
   });
 
   it("sends the key to /v1/models and not to /health", async () => {
     fake.set({ apiKey: "secret" });
     const client = createClient(fake.url, "secret");
-    await client.getJson("/health");
-    await client.getJson("/v1/models");
+    await client.health();
+    await client.listModels();
     const health = fake.requests.find((r) => r.path === "/health");
     const models = fake.requests.find((r) => r.path === "/v1/models");
     expect(health?.headers.authorization).toBeUndefined();
@@ -36,7 +37,7 @@ describe("client", () => {
   });
 
   it("sends no auth header without a key", async () => {
-    await createClient(fake.url, undefined).getJson("/v1/models");
+    await createClient(fake.url, undefined).listModels();
     expect(fake.requests.at(-1)?.headers.authorization).toBeUndefined();
   });
 
@@ -48,7 +49,7 @@ describe("client", () => {
     await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
     const { port } = server.address() as AddressInfo;
     try {
-      await expect(createClient(`http://127.0.0.1:${port}`, undefined).get("/health")).rejects.toThrow();
+      await expect(createClient(`http://127.0.0.1:${port}`, undefined).health()).rejects.toThrow(BasaltError);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
@@ -87,6 +88,7 @@ describe("configured", () => {
     expect(configured({ baseURL: "http://127.0.0.1:8081" }, ORIGIN)).toBeUndefined();
     expect(configured({ baseURL: "http://127.0.0.1:8081/" }, ORIGIN)).toBeUndefined();
     expect(configured({ baseURL: "http://127.0.0.1:8081/api" }, ORIGIN)).toBeUndefined();
+    expect(configured({ baseURL: "http://127.0.0.1:8081/myv1" }, ORIGIN)).toBeUndefined();
   });
 
   it("reads the key and treats an empty key as none", () => {
@@ -97,5 +99,14 @@ describe("configured", () => {
   it("rejects a bad URL and non-http schemes", () => {
     expect(configured({ baseURL: "not a url" }, ORIGIN)).toBeUndefined();
     expect(configured({ baseURL: "ftp://127.0.0.1/v1" }, ORIGIN)).toBeUndefined();
+  });
+
+  it("rejects URLs with userinfo, query, fragments, spaces, or backslashes", () => {
+    expect(configured({ baseURL: "http://user:pass@127.0.0.1:8080/v1" }, ORIGIN)).toBeUndefined();
+    expect(configured({ baseURL: "http://127.0.0.1:8080/v1?foo=bar" }, ORIGIN)).toBeUndefined();
+    expect(configured({ baseURL: "http://127.0.0.1:8080/v1#section" }, ORIGIN)).toBeUndefined();
+    expect(configured({ baseURL: " http://127.0.0.1:8080/v1" }, ORIGIN)).toBeUndefined();
+    expect(configured({ baseURL: "http://127.0.0.1:8080/v1 " }, ORIGIN)).toBeUndefined();
+    expect(configured({ baseURL: "http://127.0.0.1:8080\\v1" }, ORIGIN)).toBeUndefined();
   });
 });

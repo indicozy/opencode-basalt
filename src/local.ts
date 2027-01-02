@@ -1,5 +1,6 @@
 import type { Plugin } from "@opencode/plugin";
-import type { Client, LocalModel, Target } from "./types.ts";
+import { createBasaltClient, stripTrailingV1, type BasaltClient } from "basalt-typescript-sdk";
+import type { InventoryOptions, LocalModel, Target } from "./types.ts";
 
 const INTERVAL_MS = 30_000;
 const CALL_MS = 10_000;
@@ -25,24 +26,12 @@ function bounded<T>(call: Promise<T>, ms: number): Promise<T> {
 }
 
 // The key goes to every path except /health, which needs none.
-export function createClient(root: string, apiKey: string | undefined, signal?: AbortSignal): Client {
-  const get = async (path: string): Promise<Response> => {
-    const headers: Record<string, string> = apiKey && path !== "/health" ? { authorization: `Bearer ${apiKey}` } : {};
-    const timeout = AbortSignal.timeout(requestTimeout(root));
-    const res = await fetch(`${root}${path}`, {
-      headers,
-      redirect: "manual",
-      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-    });
-    if (!res.ok) throw new Error(`HTTP ${res.status} for ${path}`);
-    return res;
-  };
-  return {
-    root,
-    apiKey,
-    get,
-    getJson: async (path) => (await get(path)).json(),
-  };
+export function createClient(root: string, apiKey: string | undefined): BasaltClient {
+  return createBasaltClient({
+    apiUrl: root,
+    apiAuth: apiKey ? { type: "bearer", token: apiKey } : { type: "none" },
+    timeoutMs: requestTimeout(root),
+  });
 }
 
 // Returns undefined for a URL that cannot be used; the caller then registers nothing.
@@ -53,14 +42,17 @@ export function configured(
   const record = typeof settings === "object" && settings !== null ? (settings as Record<string, unknown>) : {};
   const raw = typeof record.baseURL === "string" ? record.baseURL : defaultOrigin && `${defaultOrigin}/v1`;
   if (!raw) return undefined;
-  const baseURL = raw.replace(/\/+$/, "");
   const apiKey = typeof record.apiKey === "string" && record.apiKey !== "" ? record.apiKey : undefined;
-  if (!URL.canParse(baseURL)) return undefined;
-  const url = new URL(baseURL);
-  if (url.protocol !== "http:" && url.protocol !== "https:") return undefined;
-  // Without /v1 OpenCode posts to paths Basalt does not serve, so such a URL is not used.
-  if (!url.pathname.endsWith("/v1")) return undefined;
-  return { baseURL, root: `${url.origin}${url.pathname.slice(0, -"/v1".length)}`, apiKey };
+  let root: string;
+  try {
+    root = stripTrailingV1(raw);
+    const url = new URL(raw);
+    // Without /v1 OpenCode posts to paths Basalt does not serve, so such a URL is not used.
+    if (url.pathname.replace(/\/+$/, "").split("/").at(-1) !== "v1") return undefined;
+  } catch {
+    return undefined;
+  }
+  return { baseURL: `${root}/v1`, root, apiKey };
 }
 
 interface Slot {
@@ -91,7 +83,7 @@ export function createLocalProvider(input: {
   providerID: string;
   name: string;
   origin: string;
-  inventory: (client: Client, tools: Map<string, boolean>, listed?: ReadonlySet<string>) => Promise<LocalModel[]>;
+  inventory: (client: BasaltClient, tools: Map<string, boolean>, options?: InventoryOptions) => Promise<LocalModel[]>;
   interval?: number;
   timeout?: number;
 }): Plugin.Plugin {
@@ -178,8 +170,11 @@ export function createLocalProvider(input: {
             if (slot?.key === key && mode === "check") return;
             if (slot?.key !== key) slots.set(target.providerID, (slot = { key, models: [], tools: new Map() }));
             try {
-              const known = new Set(slot.models.map((model) => model.id));
-              const models = await input.inventory(createClient(target.root, target.apiKey, signal), slot.tools, known);
+              const models = await input.inventory(createClient(target.root, target.apiKey), slot.tools, {
+                hasApiKey: Boolean(target.apiKey),
+                previous: slot.models,
+                signal,
+              });
               if (!signal.aborted) slot.models = models;
             } catch {
               // Keep the last good list through an outage.

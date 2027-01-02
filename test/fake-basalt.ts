@@ -2,16 +2,17 @@ import { readFileSync } from "node:fs";
 import { createServer, type IncomingHttpHeaders, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 
-export type Mode = "ok" | "starting" | "not-basalt" | "down";
+export type Mode = "ok" | "starting" | "loading" | "not-basalt" | "down";
 
 export interface ModelRow {
   id: string;
   owned_by: string;
+  parent?: string;
   status: { value: string };
   asleep: boolean;
   meta: { n_ctx: number };
   context_length?: number;
-  architecture: { input_modalities: string[] };
+  architecture: { input_modalities: string[]; output_modalities?: string[] };
   reasoning: { supported_efforts: string[]; default_effort: string | null };
 }
 
@@ -71,6 +72,9 @@ export async function startFakeBasalt(initial: Partial<Scenario> = {}): Promise<
       const apiKey = Boolean(current.apiKey);
       if (current.mode === "starting") {
         return send(res, 503, { ...fixture("health-starting"), api_key: apiKey }, { "retry-after": "5" });
+      }
+      if (current.mode === "loading") {
+        return send(res, 503, { service: "basalt", status: "loading", api_key: apiKey }, { "retry-after": "2" });
       }
       return send(res, 200, { ...fixture("health-ok"), api_key: apiKey });
     }

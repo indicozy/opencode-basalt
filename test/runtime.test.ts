@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { inventory } from "../src/basalt.ts";
 import { createLocalProvider } from "../src/local.ts";
-import type { Client } from "../src/types.ts";
+import type { BasaltClient, InventoryOptions } from "../src/types.ts";
 import { startFakeBasalt, type FakeBasalt, type ModelRow, type Scenario } from "./fake-basalt.ts";
 import { createFakeContext, type FakeContext, type UserConfig } from "./fake-context.ts";
 
@@ -30,7 +30,7 @@ function row(id: string, extra: Partial<ModelRow> = {}): ModelRow {
     status: { value: "loaded" },
     asleep: false,
     meta: { n_ctx: 8192 },
-    architecture: { input_modalities: ["text"] },
+    architecture: { input_modalities: ["text"], output_modalities: ["text"] },
     reasoning: { supported_efforts: [], default_effort: null },
     ...extra,
   };
@@ -52,7 +52,11 @@ async function start(options: {
   origin?: string;
   workspaceID?: string;
   config?: UserConfig;
-  inventory?: (client: Client, tools: Map<string, boolean>) => ReturnType<typeof inventory>;
+  inventory?: (
+    client: BasaltClient,
+    tools: Map<string, boolean>,
+    options?: InventoryOptions,
+  ) => ReturnType<typeof inventory>;
   listFails?: boolean;
   interval?: number;
   timeout?: number;
@@ -246,17 +250,35 @@ describe("provider record and addresses", () => {
     await waitFor(() => ctx.modelIDs("basalt").join() === "alpha", "models without waiting for the next poll", 1500);
   });
 
+  it("accepts loading health status when the model list is available", async () => {
+    const fake = await server({ mode: "loading", rows: [row("alpha")] });
+    const { ctx } = await start({ origin: fake.url });
+    await waitFor(() => ctx.modelIDs("basalt").length === 1, "model while loading");
+    expect(ctx.modelIDs("basalt")).toEqual(["alpha"]);
+  });
+
+  it("preserves previously listed models when the model list is incomplete", async () => {
+    const fake = await server({ rows: [row("alpha"), row("beta")] });
+    const { ctx } = await start({ origin: fake.url });
+    await waitFor(() => ctx.modelIDs("basalt").length === 2, "initial models");
+    const before = modelRequests(fake);
+    fake.set({ rows: [row("alpha"), null as unknown as ModelRow] });
+    await waitFor(() => modelRequests(fake) >= before + 2, "incomplete refreshes");
+    expect(ctx.modelIDs("basalt")).toEqual(["alpha", "beta"]);
+    expect(ctx.reloads()).toBe(1);
+  });
+
   it("never runs two refreshes at once", async () => {
     const fake = await server({ rows: [row("alpha")], delayMs: 30 });
     let active = 0;
     let peak = 0;
     let calls = 0;
-    const counted = async (client: Client, tools: Map<string, boolean>) => {
+    const counted = async (client: BasaltClient, tools: Map<string, boolean>, options?: InventoryOptions) => {
       calls++;
       active++;
       peak = Math.max(peak, active);
       try {
-        return await inventory(client, tools);
+        return await inventory(client, tools, options);
       } finally {
         active--;
       }
@@ -352,12 +374,28 @@ describe("tool support", () => {
   it("turns tools off for a model whose chat template does not support them", async () => {
     const fake = await server({
       rows: [row("alpha"), row("beta")],
-      props: { alpha: { chat_template_caps: { supports_tool_calls: false } } },
+      props: { alpha: { model_alias: "alpha", chat_template_caps: { supports_tool_calls: false } } },
     });
     const { ctx } = await start({ origin: fake.url });
     await waitFor(() => ctx.modelIDs("basalt").length === 2, "models");
     expect(ctx.model("basalt", "alpha")?.capabilities.tools).toBe(false);
     expect(ctx.model("basalt", "beta")?.capabilities.tools).toBe(true);
+  });
+
+  it("ignores /props with a missing or mismatched model_alias and accepts a matching parent alias", async () => {
+    const fake = await server({
+      rows: [row("alpha"), row("beta"), row("adapter", { parent: "base" })],
+      props: {
+        alpha: { model_alias: "other", chat_template_caps: { supports_tool_calls: false } },
+        beta: { chat_template_caps: { supports_tool_calls: false } },
+        adapter: { model_alias: "base", chat_template_caps: { supports_tool_calls: false } },
+      },
+    });
+    const { ctx } = await start({ origin: fake.url });
+    await waitFor(() => ctx.modelIDs("basalt").length === 3, "models");
+    expect(ctx.model("basalt", "alpha")?.capabilities.tools).toBe(true);
+    expect(ctx.model("basalt", "beta")?.capabilities.tools).toBe(true);
+    expect(ctx.model("basalt", "adapter")?.capabilities.tools).toBe(false);
   });
 
   it("asks /props only for loaded models", async () => {
@@ -381,7 +419,7 @@ describe("tool support", () => {
   it("asks /props once per model over three refreshes", async () => {
     const fake = await server({
       rows: [row("alpha")],
-      props: { alpha: { chat_template_caps: { supports_tool_calls: true } } },
+      props: { alpha: { model_alias: "alpha", chat_template_caps: { supports_tool_calls: true } } },
     });
     const { ctx } = await start({ origin: fake.url });
     await waitFor(() => ctx.modelIDs("basalt").length === 1, "model");
@@ -389,13 +427,27 @@ describe("tool support", () => {
     const probes = fake.requests.filter((r) => r.path === "/props?model=alpha");
     expect(probes.length).toBe(1);
   });
+
+  it("makes no repeated /props requests for a stable 5-model catalog", async () => {
+    const ids = ["m1", "m2", "m3", "m4", "m5"];
+    const props = Object.fromEntries(
+      ids.map((id) => [id, { model_alias: id, chat_template_caps: { supports_tool_calls: true } }]),
+    );
+    const fake = await server({ rows: ids.map((id) => row(id)), props });
+    const { ctx } = await start({ origin: fake.url });
+    await waitFor(() => ctx.modelIDs("basalt").length === 5, "five models");
+    const before = modelRequests(fake);
+    await waitFor(() => modelRequests(fake) >= before + 3, "three additional refreshes");
+    const probes = fake.requests.filter((r) => r.path.startsWith("/props?model="));
+    expect(probes.length).toBe(5);
+  });
 });
 
 describe("tool answers and failed rows", () => {
   it("asks /props again for a model after it was unloaded and loaded", async () => {
     const fake = await server({
       rows: [row("alpha")],
-      props: { alpha: { chat_template_caps: { supports_tool_calls: false } } },
+      props: { alpha: { model_alias: "alpha", chat_template_caps: { supports_tool_calls: false } } },
     });
     const { ctx } = await start({ origin: fake.url });
     await waitFor(() => ctx.model("basalt", "alpha")?.capabilities.tools === false, "tools off");
@@ -404,7 +456,7 @@ describe("tool answers and failed rows", () => {
     await waitFor(() => modelRequests(fake) >= before + 2, "refreshes while unloaded");
     fake.set({
       rows: [row("alpha")],
-      props: { alpha: { chat_template_caps: { supports_tool_calls: true } } },
+      props: { alpha: { model_alias: "alpha", chat_template_caps: { supports_tool_calls: true } } },
     });
     const probes = () => fake.requests.filter((r) => r.path === "/props?model=alpha").length;
     await waitFor(() => probes() === 2, "second /props after the load");
