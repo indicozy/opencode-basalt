@@ -38,3 +38,31 @@ jobs:
 
       - name: Test
         run: pnpm test
+
+  pack:
+    name: Package contents
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Check package contents
+        run: |
+          npm pack --json --dry-run > pack.json
+          node -e '
+            const report = require("./pack.json");
+            const files = Object.values(report)[0].files.map((file) => file.path);
+            const allowed = (path) => path === "LICENSE" || path === "README.md" || path === "package.json" || /^src\/[^/]+\.ts$/.test(path);
+            const bad = files.filter((path) => !allowed(path));
+            if (bad.length > 0) {
+              console.error("Unexpected files in the package:", bad);
+              process.exit(1);
+            }
+            if (!files.some((path) => path.startsWith("src/"))) {
+              console.error("The package contains no src files");
+              process.exit(1);
+            }
+          '

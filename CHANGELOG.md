@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.2.0
+
+- The plugin now uses `basalt-typescript-sdk` for the HTTP client, discovery, model normalization and `/props` answers. It is the first runtime dependency.
+- A model that is unloaded and loaded again has its tool support asked again. When the model list is complete, cached answers for models that disappeared are dropped.
+- A server configured in `opencode.jsonc` is kept when an OpenCode call fails with a transient error. Only a missing provider counts as unconfigured, so the plugin no longer falls back to the local address by mistake.
+- An invalid API key now clears the server's model list; other errors keep the last good list.
+- Discovery runs at most four servers at once, and `/props` requests are capped at four in flight.
+- Response size, redirects and URL rules (no credentials, query or fragment; the `/v1` suffix is required) are handled by the SDK.
+
 ## 0.1.2
 
 - Tested with Agnes 3.1 Flash and Basalt 0.12.0. The plugin itself did not change.
