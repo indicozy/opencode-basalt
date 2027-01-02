@@ -98,6 +98,8 @@ The plugin checks each server every 30 seconds. When a server stops, its last mo
 ## Limits
 
 - The plugin only reads from Basalt. It does not start the server, and it does not load or unload models itself.
+- The plugin does not follow redirects and ignores a `baseURL` with credentials, a query string or a fragment. Use `https` when the server is not on your own network.
+- The API key is sent to the server's `/v1` endpoints and `/props`, not to `/health`, and it is never logged or put into error messages.
 - When you send a message to a model that is not loaded, Basalt loads it first. The first reply then takes longer.
 - If Basalt is off when OpenCode starts, its models appear within 30 seconds after Basalt starts.
 - Do not add `discovery` to a Basalt provider in newer OpenCode versions. It can overwrite what this plugin fills in.
@@ -105,6 +107,7 @@ The plugin checks each server every 30 seconds. When a server stops, its last mo
 - `opencode run --standalone` asks for its model before the plugin has the list from Basalt, so it can stop with `Model unavailable`. Write the model in `opencode.jsonc`, or connect to an OpenCode server that already runs.
 - Tested on Linux with OpenCode 2.2.6 and 2.6.7, and with Basalt 0.10.0, 0.11.0 and 0.12.0. The tests used one GPU and two GPUs in split, peer and tensor mode.
 - Tested with Agnes 3.1 Flash in split mode: tool calls and the thinking levels `none`, `low`, `high` and `xhigh` work. Basalt 0.12.0 needs the [Agnes patch](https://huggingface.co/pierpaolo/Agnes-3.1-Flash-Basalt) to run this model.
+- For the threat model and how to report a vulnerability, see [SECURITY.md](SECURITY.md).
 
 ## If no models appear
 
@@ -122,7 +125,7 @@ pnpm test
 
 To try a local copy, put the absolute path of the folder in `plugins` in `opencode.jsonc`.
 
-`src/basalt.ts` holds everything specific to Basalt. `src/local.ts` does the polling and registration, and follows the behavior of OpenCode's own local providers.
+`src/basalt.ts` holds everything specific to Basalt. `src/local.ts` does the polling and registration, and follows the behavior of OpenCode's own local providers. The HTTP client, discovery and `/props` requests come from `basalt-typescript-sdk`; `createLocalProvider` also accepts a `discoveryTimeoutMs` option to override the discovery deadline (default 1 second on loopback, 5 seconds on a remote host).
 
 ## Related projects
 

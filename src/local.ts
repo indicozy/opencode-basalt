@@ -44,11 +44,15 @@ function bounded<T>(call: Promise<T>, ms: number): Promise<T> {
 }
 
 // The key goes to every path except /health, which needs none.
-export function createClient(root: string, apiKey: string | undefined): BasaltClient {
+export function createClient(
+  root: string,
+  apiKey: string | undefined,
+  timeoutMs: number = requestTimeout(root),
+): BasaltClient {
   return createBasaltClient({
     apiUrl: root,
     apiAuth: apiKey ? { type: "bearer", token: apiKey } : { type: "none" },
-    timeoutMs: requestTimeout(root),
+    timeoutMs,
   });
 }
 
@@ -104,6 +108,7 @@ export function createLocalProvider(input: {
   inventory: (client: BasaltClient, tools: Map<string, boolean>, options?: InventoryOptions) => Promise<LocalModel[]>;
   interval?: number;
   timeout?: number;
+  discoveryTimeoutMs?: number;
 }): Plugin.Plugin {
   return {
     id: input.id,
@@ -194,7 +199,7 @@ export function createLocalProvider(input: {
           if (slot?.key !== key) slots.set(target.providerID, (slot = { key, models: [], tools: new Map() }));
           let client: BasaltClient;
           try {
-            client = createClient(target.root, target.apiKey);
+            client = createClient(target.root, target.apiKey, input.discoveryTimeoutMs);
           } catch {
             slot.models = [];
             slot.tools.clear();

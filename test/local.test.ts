@@ -25,6 +25,14 @@ describe("client", () => {
     expect(Date.now() - started).toBeLessThan(4000);
   });
 
+  it("uses a custom discovery timeout", async () => {
+    fake.set({ delayMs: 500 });
+    const client = createClient(fake.url, undefined, 50);
+    const started = Date.now();
+    await expect(client.health()).rejects.toThrow(BasaltError);
+    expect(Date.now() - started).toBeLessThan(400);
+  });
+
   it("sends the key to /v1/models and not to /health", async () => {
     fake.set({ apiKey: "secret" });
     const client = createClient(fake.url, "secret");
@@ -50,6 +58,46 @@ describe("client", () => {
     const { port } = server.address() as AddressInfo;
     try {
       await expect(createClient(`http://127.0.0.1:${port}`, undefined).health()).rejects.toThrow(BasaltError);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  const errorText = (error: unknown): string => {
+    const record = error as Error & { toJSON?: () => unknown };
+    return [String(error), record?.message, record?.stack, JSON.stringify(record?.toJSON?.() ?? record)].join(" ");
+  };
+
+  it("keeps the key out of an error when the server rejects it", async () => {
+    fake.set({ apiKey: "the-right-key", authStatus: 401 });
+    let thrown: unknown;
+    try {
+      await createClient(fake.url, "not-the-right-key").listModels();
+    } catch (error) {
+      thrown = error;
+    }
+    expect(thrown).toBeInstanceOf(BasaltError);
+    expect(errorText(thrown)).not.toContain("not-the-right-key");
+    expect(errorText(thrown)).not.toContain("the-right-key");
+  });
+
+  it("keeps the key out of an error when the server repeats it in the body", async () => {
+    const key = "very-secret-key";
+    const server: Server = createServer((_req, res) => {
+      res.writeHead(401, { "content-type": "application/json" });
+      res.end(JSON.stringify({ error: `bad key ${key}` }));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as AddressInfo;
+    try {
+      let thrown: unknown;
+      try {
+        await createClient(`http://127.0.0.1:${port}`, key).listModels();
+      } catch (error) {
+        thrown = error;
+      }
+      expect(thrown).toBeInstanceOf(BasaltError);
+      expect(errorText(thrown)).not.toContain(key);
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }

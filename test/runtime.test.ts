@@ -209,6 +209,23 @@ describe("provider record and addresses", () => {
     expect(ctx.reloads()).toBe(0);
   });
 
+  it("keeps the key out of console output when the server rejects it", async () => {
+    const fake = await server({ rows: [row("alpha")], apiKey: "the-right-key" });
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { ctx } = await start({
+      origin: fake.url,
+      config: { provider: { basalt: { settings: { apiKey: "not-the-right-key" } } } },
+    });
+    await waitFor(() => fake.requests.length >= 3, "auth failures");
+    expect(ctx.modelIDs("basalt")).toEqual([]);
+    expect(ctx.reloads()).toBe(0);
+    const output = [...log.mock.calls, ...error.mock.calls, ...warn.mock.calls].flat().join(" ");
+    expect(output).not.toContain("not-the-right-key");
+    expect(output).not.toContain("the-right-key");
+  });
+
   it("returns to the default address when the override is removed", async () => {
     const fake = await server({ rows: [row("alpha")] });
     const other = await server({ rows: [row("beta")] });
