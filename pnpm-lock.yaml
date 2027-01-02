@@ -965,7 +965,7 @@ packages:
     engines: {node: 18 || 20 || >=22}
 
   basalt-typescript-sdk@file:../basalt-typescript-sdk/.work/basalt-typescript-sdk-0.1.0.tgz:
-    resolution: {integrity: sha512-BLdXMkOgQ5ZMw+mgmrhW9ronHZwylZSXVTTV4x9XW2Y3CSH9C1hOhQ9M4HW8Om0pCRlW5G2Tl+BHg2UzQtI4+A==, tarball: file:../basalt-typescript-sdk/.work/basalt-typescript-sdk-0.1.0.tgz}
+    resolution: {integrity: sha512-g6BB6PK0cC+3IdYyVOMq/DRniWXAPXSYmjmFbbU6smmDtUuQG1u2B1WTm6szhK1WUIEx3lpFwKcnO1mR90AE0w==, tarball: file:../basalt-typescript-sdk/.work/basalt-typescript-sdk-0.1.0.tgz}
     version: 0.1.0
     engines: {node: '>=22'}
 
