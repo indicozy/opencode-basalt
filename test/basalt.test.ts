@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import type { BasaltHealth, BasaltModel, BasaltModelProps } from "basalt-typescript-sdk";
+import { BasaltError, type BasaltHealth, type BasaltModel, type BasaltModelProps } from "basalt-typescript-sdk";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { discover, inventory, model, NAME, ORIGIN, PROVIDER_ID } from "../src/basalt.ts";
 import { createClient } from "../src/local.ts";
@@ -296,9 +296,12 @@ describe("discover", () => {
     await expect(discover(createClient(fake.url, undefined))).rejects.toThrow();
   });
 
-  it("throws when a key is required and none is configured", async () => {
+  it("throws unauthorized when a key is required and none is configured", async () => {
     fake.set({ apiKey: "secret" });
-    await expect(discover(createClient(fake.url, undefined))).rejects.toThrow("Basalt needs an API key");
+    await expect(discover(createClient(fake.url, undefined))).rejects.toMatchObject({
+      name: BasaltError.name,
+      kind: "unauthorized",
+    });
   });
 
   it("succeeds with the key", async () => {
@@ -309,6 +312,53 @@ describe("discover", () => {
 });
 
 describe("props concurrency", () => {
+  it("invalidates cached tools for absent models only when the list is complete", async () => {
+    const propsStub = async (options?: { model?: string }) =>
+      makeProps({
+        modelAlias: options?.model ?? null,
+        templateCaps: {
+          tools: false,
+          parallelTools: null,
+          reasoningEffort: null,
+          systemRole: null,
+          preserveReasoning: null,
+          reasoningEffortLevels: null,
+          reasoningEffortRejected: null,
+        },
+      });
+    const tools = new Map<string, boolean>([["alpha", false]]);
+
+    await inventory(
+      {
+        health: async () => baseHealth,
+        listModels: async () => ({
+          models: [],
+          complete: false,
+          issues: [{ source: "models", code: "invalidRow", index: 0 }],
+          observedAt: new Date().toISOString(),
+        }),
+        props: propsStub,
+      },
+      tools,
+    );
+    expect(tools.has("alpha")).toBe(true);
+
+    await inventory(
+      {
+        health: async () => baseHealth,
+        listModels: async () => ({
+          models: [],
+          complete: true,
+          issues: [],
+          observedAt: new Date().toISOString(),
+        }),
+        props: propsStub,
+      },
+      tools,
+    );
+    expect(tools.has("alpha")).toBe(false);
+  });
+
   it("caps global concurrent /props requests at 4", async () => {
     let active = 0;
     let peak = 0;

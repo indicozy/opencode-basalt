@@ -1,4 +1,4 @@
-import type { BasaltClient, BasaltDiscoveryIssue, BasaltHealth, BasaltModel } from "basalt-typescript-sdk";
+import { BasaltError, type BasaltClient, type BasaltDiscoveryIssue, type BasaltHealth, type BasaltModel } from "basalt-typescript-sdk";
 import type { InventoryOptions, LocalModel } from "./types.ts";
 
 export const ORIGIN = "http://127.0.0.1:8080";
@@ -70,6 +70,25 @@ async function withPropsLimit<T>(fn: () => Promise<T>, signal?: AbortSignal): Pr
   }
 }
 
+function filterModels(
+  models: readonly BasaltModel[],
+  complete: boolean,
+): { rows: BasaltModel[]; complete: boolean } {
+  const deduped = models
+    .filter((row) => isValidId(row.id))
+    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+    .filter((row, index, all) => index === 0 || all[index - 1].id !== row.id);
+  const rows = deduped.slice(0, MAX_ROWS);
+  return { rows, complete: complete && deduped.length <= MAX_ROWS };
+}
+
+function checkHealth(health: BasaltHealth, hasApiKey?: boolean) {
+  if (health.status === "starting") throw new Error("Basalt is starting");
+  if (health.apiKey === true && !hasApiKey) {
+    throw new BasaltError({ kind: "unauthorized", operation: "health", surface: "api" });
+  }
+}
+
 export async function discover(
   client: Pick<BasaltClient, "health" | "listModels">,
   options?: { hasApiKey?: boolean; signal?: AbortSignal },
@@ -81,16 +100,11 @@ export async function discover(
 }> {
   const request = options?.signal ? { signal: options.signal } : undefined;
   const health = await client.health(request);
-  if (health.status === "starting") throw new Error("Basalt is starting");
-  if (health.apiKey === true && !options?.hasApiKey) throw new Error("Basalt needs an API key");
+  checkHealth(health, options?.hasApiKey);
 
   const list = await client.listModels(request);
-  const rows = list.models
-    .filter((row) => isValidId(row.id))
-    .sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
-    .filter((row, index, all) => index === 0 || all[index - 1].id !== row.id)
-    .slice(0, MAX_ROWS);
-  return { health, rows, complete: list.complete, issues: list.issues };
+  const { rows, complete } = filterModels(list.models, list.complete);
+  return { health, rows, complete, issues: list.issues };
 }
 
 export function model(row: BasaltModel, extra: { health: BasaltHealth; toolCalls?: boolean }): LocalModel {
@@ -135,9 +149,17 @@ async function learnTools(
   client: Pick<BasaltClient, "props">,
   rows: BasaltModel[],
   tools: Map<string, boolean>,
+  complete: boolean,
   signal?: AbortSignal,
 ) {
-  for (const row of rows) if (row.state !== "loaded") tools.delete(row.id);
+  if (complete) {
+    const loaded = new Set(rows.filter((row) => row.state === "loaded").map((row) => row.id));
+    for (const id of [...tools.keys()]) {
+      if (!loaded.has(id)) tools.delete(id);
+    }
+  } else {
+    for (const row of rows) if (row.state !== "loaded") tools.delete(row.id);
+  }
   const unknown = rows.filter((row) => row.state === "loaded" && !tools.has(row.id));
   await Promise.all(
     unknown.map(async (row) => {
@@ -168,12 +190,21 @@ export async function inventory(
 ): Promise<LocalModel[]> {
   const previous = options?.previous ?? [];
   const listed = new Set(previous.map((entry) => entry.id));
-  const { health, rows: found, complete } = await discover(client, {
-    hasApiKey: options?.hasApiKey,
-    signal: options?.signal,
-  });
+  let health: BasaltHealth;
+  let found: BasaltModel[];
+  let complete: boolean;
+  if (options?.snapshot) {
+    checkHealth(options.snapshot.health, options.hasApiKey);
+    health = options.snapshot.health;
+    ({ rows: found, complete } = filterModels(options.snapshot.models, options.snapshot.complete));
+  } else {
+    ({ health, rows: found, complete } = await discover(client, {
+      hasApiKey: options?.hasApiKey,
+      signal: options?.signal,
+    }));
+  }
   const rows = found.filter((row) => row.state !== "failed" || listed.has(row.id));
-  await learnTools(client, rows, tools, options?.signal);
+  await learnTools(client, rows, tools, complete, options?.signal);
   const mapped = rows.map((row) => model(row, { health, toolCalls: tools.get(row.id) }));
   if (complete || previous.length === 0) return mapped;
   const seen = new Set(mapped.map((entry) => entry.id));

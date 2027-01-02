@@ -257,15 +257,71 @@ describe("provider record and addresses", () => {
     expect(ctx.modelIDs("basalt")).toEqual(["alpha"]);
   });
 
-  it("preserves previously listed models when the model list is incomplete", async () => {
-    const fake = await server({ rows: [row("alpha"), row("beta")] });
+  it("preserves previously listed models and tool cache when the model list is incomplete", async () => {
+    const fake = await server({
+      rows: [row("alpha"), row("beta")],
+      props: { alpha: { model_alias: "alpha", chat_template_caps: { supports_tool_calls: false } } },
+    });
     const { ctx } = await start({ origin: fake.url });
-    await waitFor(() => ctx.modelIDs("basalt").length === 2, "initial models");
+    await waitFor(() => ctx.model("basalt", "alpha")?.capabilities.tools === false, "initial models and tools");
     const before = modelRequests(fake);
     fake.set({ rows: [row("alpha"), null as unknown as ModelRow] });
     await waitFor(() => modelRequests(fake) >= before + 2, "incomplete refreshes");
     expect(ctx.modelIDs("basalt")).toEqual(["alpha", "beta"]);
+    expect(ctx.model("basalt", "alpha")?.capabilities.tools).toBe(false);
+    expect(fake.requests.filter((r) => r.path === "/props?model=alpha").length).toBe(1);
     expect(ctx.reloads()).toBe(1);
+  });
+
+  it("removes models and invalidates cached tools on an empty complete list", async () => {
+    const fake = await server({
+      rows: [row("alpha")],
+      props: { alpha: { model_alias: "alpha", chat_template_caps: { supports_tool_calls: false } } },
+    });
+    const { ctx } = await start({ origin: fake.url });
+    await waitFor(() => ctx.model("basalt", "alpha")?.capabilities.tools === false, "tools off");
+    fake.set({ rows: [] });
+    await waitFor(() => ctx.modelIDs("basalt").length === 0, "models cleared on empty complete list");
+    fake.set({
+      rows: [row("alpha")],
+      props: { alpha: { model_alias: "alpha", chat_template_caps: { supports_tool_calls: true } } },
+    });
+    await waitFor(() => ctx.model("basalt", "alpha")?.capabilities.tools === true, "tools re-probed after return");
+    expect(fake.requests.filter((r) => r.path === "/props?model=alpha").length).toBe(2);
+  });
+
+  it.each([401, 403] as const)("suspends publication on HTTP %i", async (authStatus) => {
+    const fake = await server({ rows: [row("alpha")] });
+    const { ctx } = await start({ origin: fake.url });
+    await waitFor(() => ctx.modelIDs("basalt").length === 1, "initial model");
+    fake.set({ apiKey: "secret", authStatus });
+    await waitFor(() => ctx.modelIDs("basalt").length === 0, `models withdrawn on ${authStatus}`);
+    expect(ctx.reloads()).toBe(2);
+  });
+
+  it("drops the old models when credentials change to an invalid key", async () => {
+    const fake = await server({ rows: [row("alpha")], apiKey: "good" });
+    const { ctx } = await start({
+      origin: fake.url,
+      config: { provider: { basalt: { settings: { apiKey: "good" } } } },
+    });
+    await waitFor(() => ctx.modelIDs("basalt").length === 1, "initial model");
+    await ctx.setConfig({ provider: { basalt: { settings: { apiKey: "wrong" } } } });
+    await waitFor(() => ctx.modelIDs("basalt").length === 0, "models dropped on bad credentials");
+    expect(ctx.reloads()).toBe(2);
+  });
+
+  it("recovers event listening after an event iterator exception", async () => {
+    const first = await server({ rows: [row("alpha")] });
+    const second = await server({ rows: [row("beta")] });
+    const { ctx, stop } = await start({ origin: first.url, interval: 60_000 });
+    await waitFor(() => ctx.modelIDs("basalt").join() === "alpha", "initial model");
+    ctx.failNextEvent(new Error("stream reset"));
+    await settle(100);
+    await ctx.setConfig({ provider: { basalt: { settings: { baseURL: `${second.url}/v1` } } } });
+    await waitFor(() => ctx.modelIDs("basalt").join() === "beta", "updated model after stream reset");
+    stop();
+    expect(ctx.openSubscriptions()).toBe(0);
   });
 
   it("never runs two refreshes at once", async () => {
@@ -348,6 +404,26 @@ describe("several servers", () => {
     await waitFor(() => ctx.modelIDs("basalt").length === 1, "model");
     expect(ctx.modelIDs("basalt")).toEqual(["alpha"]);
     expect(ctx.listCalls()).toBeGreaterThan(0);
+  });
+
+  it("keeps the other servers when one has a malformed apiKey", async () => {
+    const base = await server({ rows: [row("base")] });
+    const a = await server({ rows: [row("a-model")] });
+    const b = await server({ rows: [row("b-model")] });
+    const { ctx } = await start({
+      origin: base.url,
+      config: {
+        provider: {
+          "basalt-a": { settings: { baseURL: `${a.url}/v1` } },
+          "basalt-b": { settings: { baseURL: `${b.url}/v1`, apiKey: "bad key\n" } },
+        },
+      },
+    });
+    await waitFor(() => ctx.modelIDs("basalt-a").length === 1 && ctx.modelIDs("basalt").length === 1, "valid servers");
+    expect(ctx.modelIDs("basalt")).toEqual(["base"]);
+    expect(ctx.modelIDs("basalt-a")).toEqual(["a-model"]);
+    expect(ctx.modelIDs("basalt-b")).toEqual([]);
+    expect(b.requests).toEqual([]);
   });
 
   it("keeps the other servers when one of them is dead", async () => {
@@ -482,6 +558,56 @@ describe("tool answers and failed rows", () => {
 });
 
 describe("hung OpenCode calls", () => {
+  it("skips refresh without falling back to default when provider.get fails with an unexpected error", async () => {
+    const fallback = await server({ rows: [row("fallback")] });
+    const fake = await server({ rows: [row("alpha")] });
+    const { ctx } = await start({
+      origin: fallback.url,
+      config: { provider: { basalt: { settings: { baseURL: `${fake.url}/v1` } } } },
+    });
+    await waitFor(() => ctx.modelIDs("basalt").length === 1, "model");
+    ctx.failGetNext(new Error("IPC transport error"));
+    const before = modelRequests(fake);
+    await waitFor(() => modelRequests(fake) >= before + 3, "later refreshes");
+    expect(ctx.modelIDs("basalt")).toEqual(["alpha"]);
+    expect(fallback.requests).toEqual([]);
+  });
+
+  it("caps concurrent discovery across multiple servers at 4", async () => {
+    let active = 0;
+    let peak = 0;
+    const hooks = {
+      delayMs: 60,
+      onRequestStart: (path: string) => {
+        if (path !== "/health") return;
+        active++;
+        peak = Math.max(peak, active);
+      },
+      onRequestEnd: (path: string) => {
+        if (path !== "/health") return;
+        active--;
+      },
+    };
+    const servers = await Promise.all(
+      Array.from({ length: 6 }, (_, i) => server({ ...hooks, rows: [row(`m${i}`)] })),
+    );
+    const providerConfig = Object.fromEntries(
+      servers.map((srv, i) => [`basalt-${i}`, { settings: { baseURL: `${srv.url}/v1` } }]),
+    );
+    const { ctx } = await start({
+      origin: "http://127.0.0.1:1",
+      workspaceID: "ws-cap",
+      interval: 60_000,
+      config: { provider: providerConfig },
+    });
+    await waitFor(
+      () => servers.every((_, i) => ctx.modelIDs(`basalt-${i}`).length === 1),
+      "all six servers discovered",
+    );
+    expect(peak).toBeLessThanOrEqual(4);
+    expect(peak).toBeGreaterThanOrEqual(2);
+  });
+
   it("keeps the configured server when provider.get hangs", async () => {
     const fallback = await server({ rows: [row("fallback")] });
     const fake = await server({ rows: [row("alpha")] });

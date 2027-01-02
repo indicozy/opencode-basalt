@@ -1,5 +1,12 @@
 import type { Plugin } from "@opencode/plugin";
-import { createBasaltClient, stripTrailingV1, type BasaltClient } from "basalt-typescript-sdk";
+import {
+  createBasaltClient,
+  createDiscoveryCoordinator,
+  isBasaltError,
+  stripTrailingV1,
+  type BasaltClient,
+  type BasaltServerDiscoveryResult,
+} from "basalt-typescript-sdk";
 import type { InventoryOptions, LocalModel, Target } from "./types.ts";
 
 const INTERVAL_MS = 30_000;
@@ -14,6 +21,17 @@ export function requestTimeout(root: string): number {
 }
 
 class CallTimeout extends Error {}
+
+const isAuthErrorKind = (kind: string | undefined): boolean => kind === "unauthorized" || kind === "forbidden";
+
+function isMissingProviderError(error: unknown): boolean {
+  if (error instanceof CallTimeout) return false;
+  if (typeof error === "object" && error !== null) {
+    const record = error as Record<string, unknown>;
+    if (record.status === 404 || record.code === "NOT_FOUND" || record.name === "NotFoundError") return true;
+  }
+  return error instanceof Error && /\b(?:not found|unknown provider)\b/i.test(error.message);
+}
 
 // Gives up on an OpenCode call that never settles, so one hung call cannot stop every later refresh.
 function bounded<T>(call: Promise<T>, ms: number): Promise<T> {
@@ -93,6 +111,7 @@ export function createLocalProvider(input: {
       // 127.0.0.1 means nothing in a remote workspace; a configured baseURL still works there.
       const origin = ctx.location.workspaceID === undefined ? input.origin : undefined;
       const limit = input.timeout ?? CALL_MS;
+      const coordinator = createDiscoveryCoordinator({ maxServers: 4 });
       const slots = new Map<string, Slot>();
       let published = "[]";
       let stopped = false;
@@ -136,9 +155,9 @@ export function createLocalProvider(input: {
           bounded(ctx.provider.get({ providerID: input.providerID }), limit).then(
             (result) => result.data.settings,
             (error) => {
-              // No answer is not "no config": skip this refresh, so a configured address is not replaced by the default.
-              if (error instanceof CallTimeout) throw error;
-              return undefined;
+              // Only treat an explicitly missing provider as unconfigured; skip refresh on timeouts and other errors.
+              if (isMissingProviderError(error)) return undefined;
+              throw error;
             },
           ),
           bounded(ctx.provider.list(), limit).then(
@@ -147,9 +166,13 @@ export function createLocalProvider(input: {
           ),
         ]);
         const targets: Target[] = [];
+        const seen = new Set<string>();
         const add = (providerID: string, settings: unknown, fallback?: string) => {
+          if (seen.has(providerID)) return;
           const found = configured(settings, fallback);
-          if (found) targets.push({ providerID, ...found });
+          if (!found) return;
+          seen.add(providerID);
+          targets.push({ providerID, ...found });
         };
         add(input.providerID, own, origin);
         for (const provider of listed ?? [])
@@ -163,24 +186,60 @@ export function createLocalProvider(input: {
         const wanted = new Set(targets.map((target) => target.providerID));
         for (const id of slots.keys())
           if (!wanted.has(id) && (complete || id === input.providerID)) slots.delete(id);
-        await Promise.all(
-          targets.map(async (target) => {
-            const key = JSON.stringify([target.baseURL, target.apiKey]);
-            let slot = slots.get(target.providerID);
-            if (slot?.key === key && mode === "check") return;
-            if (slot?.key !== key) slots.set(target.providerID, (slot = { key, models: [], tools: new Map() }));
-            try {
-              const models = await input.inventory(createClient(target.root, target.apiKey), slot.tools, {
-                hasApiKey: Boolean(target.apiKey),
-                previous: slot.models,
-                signal,
-              });
-              if (!signal.aborted) slot.models = models;
-            } catch {
-              // Keep the last good list through an outage.
-            }
-          }),
-        );
+        const pending: { target: Target; slot: Slot; client: BasaltClient }[] = [];
+        for (const target of targets) {
+          const key = JSON.stringify([target.baseURL, target.apiKey]);
+          let slot = slots.get(target.providerID);
+          if (slot?.key === key && mode === "check") continue;
+          if (slot?.key !== key) slots.set(target.providerID, (slot = { key, models: [], tools: new Map() }));
+          let client: BasaltClient;
+          try {
+            client = createClient(target.root, target.apiKey);
+          } catch {
+            slot.models = [];
+            slot.tools.clear();
+            continue;
+          }
+          pending.push({ target, slot, client });
+        }
+        if (pending.length > 0) {
+          const discovered = await coordinator.discover(
+            pending.map((entry) => ({ serverId: entry.target.providerID, client: entry.client })),
+            { props: "none", signal },
+          );
+          if (signal.aborted) return;
+          const byServer = new Map<string, BasaltServerDiscoveryResult>(
+            discovered.map((result) => [result.serverId, result]),
+          );
+          await Promise.all(
+            pending.map(async (entry) => {
+              const result = byServer.get(entry.target.providerID);
+              if (!result || !result.ok || !result.snapshot) {
+                if (isAuthErrorKind(result?.error?.kind)) {
+                  entry.slot.models = [];
+                  entry.slot.tools.clear();
+                }
+                // Otherwise keep the last good list through a transient outage.
+                return;
+              }
+              try {
+                const models = await input.inventory(entry.client, entry.slot.tools, {
+                  hasApiKey: Boolean(entry.target.apiKey),
+                  previous: entry.slot.models,
+                  signal,
+                  snapshot: result.snapshot,
+                });
+                if (!signal.aborted) entry.slot.models = models;
+              } catch (error) {
+                if (isBasaltError(error) && isAuthErrorKind(error.kind)) {
+                  entry.slot.models = [];
+                  entry.slot.tools.clear();
+                }
+                // Otherwise keep the last good list through an outage.
+              }
+            }),
+          );
+        }
         // A queued run first drops addresses that changed meanwhile, then publishes what was found here.
         if (signal.aborted || queued) return;
         const next = JSON.stringify(listed(slots));
@@ -204,11 +263,53 @@ export function createLocalProvider(input: {
 
       // OpenCode announces config.updated before the new config reaches the providers, so provider.updated is watched
       // too. That one only looks for changed addresses, because our own reload causes it as well.
-      const events = ctx.event.subscribe({ types: ["config.updated", "provider.updated"] })[Symbol.asyncIterator]();
+      let events = ctx.event.subscribe({ types: ["config.updated", "provider.updated"] })[Symbol.asyncIterator]();
+      let retryDelayMs = 50;
+      let retryTimer: ReturnType<typeof setTimeout> | undefined;
+      let cancelRetry: (() => void) | undefined;
+      const waitRetry = (delayMs: number) =>
+        new Promise<void>((resolve) => {
+          const finish = () => {
+            if (retryTimer !== undefined) {
+              clearTimeout(retryTimer);
+              retryTimer = undefined;
+            }
+            cancelRetry = undefined;
+            resolve();
+          };
+          cancelRetry = finish;
+          retryTimer = setTimeout(finish, delayMs);
+          retryTimer.unref();
+        });
+      const resubscribe = async () => {
+        void Promise.resolve(events.return?.()).catch(() => {});
+        while (!stopped) {
+          const delayMs = retryDelayMs;
+          retryDelayMs = Math.min(retryDelayMs * 2, 5000);
+          await waitRetry(delayMs);
+          if (stopped) return;
+          try {
+            events = ctx.event.subscribe({ types: ["config.updated", "provider.updated"] })[Symbol.asyncIterator]();
+            return;
+          } catch {
+            // Keep retrying until cleanup.
+          }
+        }
+      };
       const listen = async () => {
         while (!stopped) {
-          const event = await events.next();
-          if (event.done) return;
+          let event: IteratorResult<{ type: string }>;
+          try {
+            event = await events.next();
+          } catch {
+            await resubscribe();
+            continue;
+          }
+          if (event.done) {
+            await resubscribe();
+            continue;
+          }
+          retryDelayMs = 50;
           const mode = event.value.type === "config.updated" ? "poll" : "check";
           if (!running) void run(mode);
           else {
@@ -227,6 +328,7 @@ export function createLocalProvider(input: {
         stopped = true;
         clearImmediate(start);
         clearInterval(timer);
+        cancelRetry?.();
         abort.abort();
         void Promise.resolve(events.return?.()).catch(() => {});
       };

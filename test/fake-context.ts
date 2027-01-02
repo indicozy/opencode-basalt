@@ -51,12 +51,15 @@ export interface FakeContext {
   modelIDs(providerID: string): string[];
   setConfig(config: UserConfig, options?: { applyAfterMs?: number }): Promise<void>;
   failList(on?: boolean): void;
+  failGetNext(error?: Error): void;
+  failNextEvent(error?: Error): void;
   hangNext(call: "get" | "list" | "reload"): void;
 }
 
 interface Subscriber {
   types: string[] | undefined;
   push(event: FakeEvent): void;
+  fail(error: Error): void;
   close(): void;
 }
 
@@ -86,6 +89,7 @@ export function createFakeContext(options: { workspaceID?: string; config?: User
   let getCount = 0;
   let listCount = 0;
   let listFails = false;
+  let nextGetError: Error | undefined;
   const hangs = new Set<string>();
   let view = compose();
   const history: Record<string, string[]>[] = [];
@@ -144,6 +148,11 @@ export function createFakeContext(options: { workspaceID?: string; config?: User
       async get({ providerID }: { providerID: string }) {
         if (hangs.delete("get")) return new Promise<never>(() => {});
         getCount++;
+        if (nextGetError) {
+          const error = nextGetError;
+          nextGetError = undefined;
+          throw error;
+        }
         const provider = view.get(providerID);
         if (!provider) throw new Error(`unknown provider ${providerID}`);
         return { data: provider };
@@ -165,29 +174,41 @@ export function createFakeContext(options: { workspaceID?: string; config?: User
     event: {
       subscribe(input: { types?: string[] } = {}) {
         const queue: FakeEvent[] = [];
-        const waiting: ((result: IteratorResult<FakeEvent>) => void)[] = [];
+        const errors: Error[] = [];
+        const waiting: {
+          resolve: (result: IteratorResult<FakeEvent>) => void;
+          reject: (error: unknown) => void;
+        }[] = [];
         let open = true;
         const sub: Subscriber = {
           types: input.types,
           push(event) {
             if (!open || (input.types && !input.types.includes(event.type))) return;
-            const resolve = waiting.shift();
-            if (resolve) resolve({ value: event, done: false });
+            const entry = waiting.shift();
+            if (entry) entry.resolve({ value: event, done: false });
             else queue.push(event);
+          },
+          fail(error) {
+            if (!open) return;
+            const entry = waiting.shift();
+            if (entry) entry.reject(error);
+            else errors.push(error);
           },
           close() {
             open = false;
             subscribers.delete(sub);
-            for (const resolve of waiting.splice(0)) resolve({ value: undefined, done: true });
+            for (const entry of waiting.splice(0)) entry.resolve({ value: undefined, done: true });
           },
         };
         subscribers.add(sub);
         const iterator: AsyncIterableIterator<FakeEvent> = {
           next() {
+            const error = errors.shift();
+            if (error) return Promise.reject(error);
             const event = queue.shift();
             if (event) return Promise.resolve({ value: event, done: false });
             if (!open) return Promise.resolve({ value: undefined, done: true });
-            return new Promise((resolve) => waiting.push(resolve));
+            return new Promise((resolve, reject) => waiting.push({ resolve, reject }));
           },
           return() {
             sub.close();
@@ -225,6 +246,12 @@ export function createFakeContext(options: { workspaceID?: string; config?: User
     },
     failList(on = true) {
       listFails = on;
+    },
+    failGetNext(error = new Error("get failed")) {
+      nextGetError = error;
+    },
+    failNextEvent(error = new Error("event stream failed")) {
+      for (const sub of [...subscribers]) sub.fail(error);
     },
     hangNext(call) {
       hangs.add(call);

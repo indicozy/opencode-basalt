@@ -1,4 +1,6 @@
-export type { BasaltClient, BasaltHealth, BasaltModel } from "basalt-typescript-sdk";
+import type { BasaltDiscoverySnapshot } from "basalt-typescript-sdk";
+
+export type { BasaltClient, BasaltDiscoverySnapshot, BasaltHealth, BasaltModel } from "basalt-typescript-sdk";
 
 export interface LocalModel {
   id: string;
@@ -21,4 +23,5 @@ export interface InventoryOptions {
   hasApiKey?: boolean;
   previous?: readonly LocalModel[];
   signal?: AbortSignal;
+  snapshot?: BasaltDiscoverySnapshot;
 }
