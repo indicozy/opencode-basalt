@@ -167,8 +167,8 @@ importers:
   .:
     dependencies:
       basalt-typescript-sdk:
-        specifier: file:../basalt-typescript-sdk/.work/basalt-typescript-sdk-0.1.0.tgz
-        version: file:../basalt-typescript-sdk/.work/basalt-typescript-sdk-0.1.0.tgz
+        specifier: ^0.1.0
+        version: 0.1.0
     devDependencies:
       '@opencode/plugin':
         specifier: 2.2.6
@@ -964,9 +964,8 @@ packages:
     resolution: {integrity: sha512-BLrgEcRTwX2o6gGxGOCNyMvGSp35YofuYzw9h1IMTRmKqttAZZVU67bdb9Pr2vUHA8+j3i2tJfjO6C6+4myGTA==}
     engines: {node: 18 || 20 || >=22}
 
-  basalt-typescript-sdk@file:../basalt-typescript-sdk/.work/basalt-typescript-sdk-0.1.0.tgz:
-    resolution: {integrity: sha512-g6BB6PK0cC+3IdYyVOMq/DRniWXAPXSYmjmFbbU6smmDtUuQG1u2B1WTm6szhK1WUIEx3lpFwKcnO1mR90AE0w==, tarball: file:../basalt-typescript-sdk/.work/basalt-typescript-sdk-0.1.0.tgz}
-    version: 0.1.0
+  basalt-typescript-sdk@0.1.0:
+    resolution: {integrity: sha512-TBbbD/j+yzyMw43LzeJdYr5iiLVSHrYtOzxAJ/cEsAs/DYfx0EZdWeEkeq8S7oBQ5EfxbaZGih60850PG4fb7w==}
     engines: {node: '>=22'}
 
   base64-js@1.5.1:
@@ -2684,7 +2683,7 @@ snapshots:
 
   balanced-match@4.0.4: {}
 
-  basalt-typescript-sdk@file:../basalt-typescript-sdk/.work/basalt-typescript-sdk-0.1.0.tgz: {}
+  basalt-typescript-sdk@0.1.0: {}
 
   base64-js@1.5.1: {}
 
